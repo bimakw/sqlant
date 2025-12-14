@@ -33,7 +33,56 @@ static REL_TEMPLATE: &str = "{source_table_name} {{ if is_zero_one_to_one }}|o--
 static ENUM_TEMPLATE: &str =
     "enum({name}, \"{{ for v in values}}{{if @last}}{v}{{else}}{v}, {{ endif }}{{ endfor }}\")\n";
 
-static PUML_LEGEND: &str = r#"add_legend()"#;
+// Legend features that can be present in a diagram
+#[derive(Default)]
+struct LegendFeatures {
+    has_pk: bool,
+    has_fk: bool,
+    has_nn: bool,
+    has_enum: bool,
+    has_view: bool,
+    has_materialized_view: bool,
+}
+
+impl LegendFeatures {
+    /// Generate a dynamic legend based on features used in the diagram
+    fn generate_legend(&self) -> String {
+        let mut legend_items = Vec::new();
+
+        if self.has_pk {
+            legend_items.push(r#"|<b><color:#b8861b><&key></color></b>| Primary Key |"#);
+        }
+        if self.has_fk {
+            legend_items.push(r#"|<color:#aaaaaa><&key></color>| Foreign Key |"#);
+        }
+        if self.has_nn {
+            legend_items.push(r#"| &#8226; | Mandatory field (Not Null) |"#);
+        }
+        if self.has_enum {
+            legend_items.push(r#"| <color:purple>**(E)**</color> | Enum |"#);
+        }
+        if self.has_view {
+            legend_items.push(r#"| <color:SkyBlue>**(V)**</color> | View |"#);
+        }
+        if self.has_materialized_view {
+            legend_items.push(r#"| <color:DarkBlue>**(MV)**</color> | Materialized View |"#);
+        }
+
+        if legend_items.is_empty() {
+            return String::new();
+        }
+
+        let mut legend = String::from("legend right\n");
+        legend.push_str("   <#GhostWhite,#GhostWhite>|   |= __Legend__ |\n");
+        for item in legend_items {
+            legend.push_str("   ");
+            legend.push_str(item);
+            legend.push('\n');
+        }
+        legend.push_str("  endlegend\n");
+        legend
+    }
+}
 
 #[derive(Serialize)]
 struct SSqlEnum {
@@ -123,7 +172,6 @@ impl<'a> PlantUmlDefaultGenerator<'a> {
         str_templates.add_template("view", VIEW_TEMPLATE)?;
         str_templates.add_template("rel", REL_TEMPLATE)?;
         str_templates.add_template("enum", ENUM_TEMPLATE)?;
-        str_templates.add_template("legend", PUML_LEGEND)?;
         str_templates.set_default_formatter(&format_unescaped);
         Ok(PlantUmlDefaultGenerator { str_templates })
     }
@@ -268,6 +316,38 @@ impl ViewGenerator for PlantUmlDefaultGenerator<'_> {
         sql_erd: SqlERData,
         opts: &GeneratorConfigOptions,
     ) -> Result<String, crate::SqlantError> {
+        // Detect which features are used in the diagram
+        let mut legend_features = LegendFeatures::default();
+
+        // Check for PK, FK, and NN in tables
+        for table in &sql_erd.tables {
+            for col in &table.columns {
+                if col.is_pk() {
+                    legend_features.has_pk = true;
+                }
+                if col.is_fk() {
+                    legend_features.has_fk = true;
+                }
+                if col.is_nn() && !col.is_pk() {
+                    legend_features.has_nn = true;
+                }
+            }
+        }
+
+        // Check for views
+        for view in &sql_erd.views {
+            if view.materialized {
+                legend_features.has_materialized_view = true;
+            } else {
+                legend_features.has_view = true;
+            }
+        }
+
+        // Check for enums (only if draw_enums is enabled)
+        if opts.draw_enums && !sql_erd.enums.is_empty() {
+            legend_features.has_enum = true;
+        }
+
         let entities: Vec<String> = sql_erd
             .tables
             .iter()
@@ -313,7 +393,12 @@ impl ViewGenerator for PlantUmlDefaultGenerator<'_> {
         };
 
         let legend = if opts.draw_legend {
-            Some(SLegend(self.str_templates.render("legend", &())?))
+            let legend_str = legend_features.generate_legend();
+            if legend_str.is_empty() {
+                None
+            } else {
+                Some(SLegend(legend_str))
+            }
         } else {
             None
         };
@@ -384,17 +469,5 @@ static PUML_LIB_INLINE: &str = r#"
       $item
     !endfor
   }
-!endprocedure
-
-!procedure add_legend()
-  legend right
-   <#GhostWhite,#GhostWhite>|   |= __Legend__ |
-   |<b><color:#b8861b><&key></color></b>| Primary Key |
-   |<color:#aaaaaa><&key></color>| Foreign Key |
-   | &#8226; | Mandatory field (Not Null) |
-   | <color:purple>**(E)**</color> | Enum |
-   | <color:SkyBlue>**(V)**</color> | View |
-   | <color:DarkBlue>**(MV)**</color> | Materialized View |
-  endlegend
 !endprocedure
 "#;
